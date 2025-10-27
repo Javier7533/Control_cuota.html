@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Control de Cuota - La Socie</title>
+<style>
+  body {
+    background:#111;
+    color:#fff;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    text-align:center;
+    margin:0;
+    padding:1rem;
+  }
+  h1 {
+    font-size:1.2rem;
+    font-weight:600;
+    margin-bottom:0.5rem;
+    color:#0af;
+  }
+  .sub {
+    font-size:0.8rem;
+    color:#888;
+    margin-bottom:1rem;
+  }
+  #mesLabel {
+    font-size:0.8rem;
+    color:#aaa;
+    display:block;
+    margin-bottom:0.3rem;
+  }
+  #mesInput {
+    background:#222;
+    color:#fff;
+    border:1px solid #555;
+    border-radius:8px;
+    padding:0.5rem 0.7rem;
+    font-size:1rem;
+    margin-bottom:1rem;
+    width:220px;
+    text-align:center;
+  }
+  #video {
+    width:100%;
+    max-width:360px;
+    border:2px solid #444;
+    border-radius:12px;
+    background:#000;
+  }
+  #statusBox {
+    margin-top:1rem;
+    padding:1rem;
+    border-radius:12px;
+    font-size:1.4rem;
+    font-weight:700;
+    min-height:3.5rem;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+  }
+  .ok {
+    background:#003300;
+    color:#00ff66;
+    border:2px solid #00ff66;
+  }
+  .debe {
+    background:#330000;
+    color:#ff4444;
+    border:2px solid #ff4444;
+  }
+  .neutral {
+    background:#222;
+    color:#fff;
+    border:2px solid #555;
+  }
+  #infoSocio {
+    margin-top:0.75rem;
+    font-size:0.9rem;
+    line-height:1.4rem;
+    color:#ccc;
+    min-height:4.5rem;
+  }
+  footer{
+    margin-top:2rem;
+    font-size:0.7rem;
+    color:#444;
+  }
+</style>
+</head>
+<body>
+
+<h1>Control de Cuota - La Socie</h1>
+<div class="sub">Apuntá el carnet y listo</div>
+
+<label id="mesLabel" for="mesInput">Mes a controlar (igual al encabezado en la planilla)</label>
+<input id="mesInput" value="OCT-2025" />
+
+<video id="video" playsinline></video>
+<canvas id="canvas" style="display:none;"></canvas>
+
+<div id="statusBox" class="neutral">Esperando lectura...</div>
+<div id="infoSocio"></div>
+
+<footer>v1 • La Socie</footer>
+
+<script>
+// 1) CONFIGURACIÓN
+// Reemplazá esto con la URL del Apps Script que arma la respuesta JSON:
+// Ejemplo: const API_BASE = "https://script.google.com/macros/s/AKfycbx123.../exec";
+const API_BASE = "https://script.google.com/macros/s/AKfycbzBlyUcK9dRgdAc3e6pPk1jXDtJDT8568TRRmTDS0BOwQGE6mRkhX3JsX5FDgG2CSlH/exec";
+
+// 2) Referencias a elementos del DOM
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusBox = document.getElementById('statusBox');
+const infoSocio = document.getElementById('infoSocio');
+const mesInput = document.getElementById('mesInput');
+
+// 3) Cargar la librería jsQR (para leer QR desde la imagen de la cámara)
+let jsQRLoaded = false;
+const script = document.createElement('script');
+script.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+script.onload = () => { jsQRLoaded = true; };
+document.head.appendChild(script);
+
+// 4) Pedir acceso a la cámara trasera del celu
+navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } })
+.then(stream => {
+  video.srcObject = stream;
+  video.setAttribute("playsinline", true); // Necesario en iPhone para no ir fullscreen
+  video.play();
+  requestAnimationFrame(loopEscaneo);
+})
+.catch(err => {
+  setStatus("No se pudo acceder a la cámara", "debe");
+  infoSocio.textContent = err.toString();
+});
+
+// Variables para evitar spamear la API mil veces por segundo
+let ultimoCodigoLeido = "";
+let ultimoChequeoMs = 0;
+
+// 5) Loop principal: captura frame de la cámara, intenta leer QR
+function loopEscaneo() {
+  if (video.readyState === video.HAVE_ENOUGH_DATA) {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    // Si la librería jsQR ya cargó, intentamos decodificar
+    if (jsQRLoaded) {
+      const frame = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const qr = jsQR(frame.data, frame.width, frame.height);
+      if (qr && qr.data) {
+        const socioId = qr.data.trim();
+        const ahora = Date.now();
+        // chequeamos sólo si es distinto o pasaron 2s
+        if (socioId !== ultimoCodigoLeido || (ahora - ultimoChequeoMs) > 2000) {
+          ultimoCodigoLeido = socioId;
+          ultimoChequeoMs = ahora;
+          consultarSocio(socioId);
+        }
+      }
+    }
+  }
+  requestAnimationFrame(loopEscaneo);
+}
+
+// 6) Función para consultar al backend (Google Apps Script) y mostrar resultado
+function consultarSocio(idSocio) {
+  const mes = mesInput.value.trim();
+  setStatus("Consultando...", "neutral");
+  infoSocio.textContent = "";
+
+  const url = API_BASE
+    + "?id="  + encodeURIComponent(idSocio)
+    + "&mes=" + encodeURIComponent(mes);
+
+  fetch(url)
+    .then(r => r.json())
+    .then(data => {
+      if (!data.ok) {
+        setStatus("SOCIO NO ENCONTRADO", "debe");
+        infoSocio.innerHTML = escapeHTML(data.error || "");
+        return;
+      }
+
+      if (data.pagadoFlag) {
+        setStatus("AL DÍA ✅", "ok");
+      } else {
+        setStatus("DEBE ❌", "debe");
+      }
+
+      infoSocio.innerHTML =
+        "ID: "      + escapeHTML(data.id)     + "<br>" +
+        "Nombre: "  + escapeHTML(data.nombre) + "<br>" +
+        "DNI: "     + escapeHTML(data.dni)    + "<br>" +
+        "Mes: "     + escapeHTML(data.mes)    + "<br>" +
+        "Estado: "  + escapeHTML(data.estado);
+    })
+    .catch(err => {
+      setStatus("ERROR DE CONEXIÓN", "debe");
+      infoSocio.textContent = err.toString();
+    });
+}
+
+// 7) Helpers visuales
+function setStatus(texto, clase) {
+  statusBox.textContent = texto;
+  statusBox.className = clase ? clase : "neutral";
+}
+
+// Por seguridad, para que nadie inyecte HTML en caso raro
+function escapeHTML(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+</script>
+</body>
+</html>
